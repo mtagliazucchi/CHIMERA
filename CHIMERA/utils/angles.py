@@ -225,6 +225,6 @@ def convert_pixelization(pixels, nside_in, nside_out, nest_in=False, nest_out=Fa
     results = np.empty_like(pixels, dtype=np.int64)
     for i in range(pixels.shape[0]):
         theta, phi = hp.pix2ang(int(nside_in[i]), pixels[i], nest=nest_in)
-        results.append(hp.ang2pix(nside_out, theta, phi, nest=nest_out))
+        results[i] = hp.ang2pix(nside_out, theta, phi, nest=nest_out)
 
-    return np.stack(results)
+    return results

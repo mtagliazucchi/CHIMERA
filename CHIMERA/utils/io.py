@@ -12,7 +12,7 @@ import h5py
 import jax.numpy as jnp
 import numpy as np
 import equinox as eqx
-from dataclasses import fields
+from dataclasses import fields, replace
 
 def save_set(obj, dir_file, attrs=[], datasets=[], groups=[]):
   """Saves selected attributes, datasets, and groups from an object to HDF5.
