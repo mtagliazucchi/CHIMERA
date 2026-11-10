@@ -171,6 +171,10 @@ def precompute_p_cat(
     sumgauss (str): Galaxy kernel: ``"dVdz"`` (default) or ``"pbkg"``.
     reshuffle (bool): If True, perturb galaxy redshifts by their per-galaxy errors.
 
+  Each galaxy kernel ``N(z; z_j, sigma_j) * f(z)`` (``f`` = dVc/dz or p_bkg) is normalized by its
+  exact integral ``int N * f dz``, evaluated by local quadrature on a fine grid spanning
+  ``z_j +/- 5 sigma_j`` (clipped at z=0), so every galaxy kernel integrates to 1 by construction.
+
   Returns:
     Tuple ``(p_cat, N_gal, P_compl)``:
       - ``p_cat``   – shape ``(Nev, Npix, Nz)``; padded pixels flagged ``-100``.
@@ -300,7 +304,7 @@ def precompute_p_cat(
     N_gal = int(np.sum([len(gal["z"][gal_pix == p]) for p in good_pix]))
     return p_cat, N_gal
 
-  logger.info("Computing p_cat ...")
+  logger.info(f"Computing p_cat (exact local-quadrature per-galaxy kernel normalization) ...")
   zgrids_np = np.asarray(z_grids)
   nsides_np = np.asarray(data_gw_pixelated.opt_nsides)
   pixels_np = np.asarray(data_gw_pixelated.pixels_opt_nsides)
@@ -366,56 +370,67 @@ def _gaussian(x, mu, sigma):
   return np.power(2 * np.pi * sigma**2, -0.5) * np.exp(-0.5 * ((x - mu) / sigma)**2)
 
 
-def _sum_gaussians_ucv(z_grid, mu, sigma, cosmo_params, weights=None):
+_NORM_NSIGMA = 5.0    # local quadrature half-width, in units of each galaxy's sigma
+_NORM_NQUAD  = 64     # quadrature nodes per galaxy (trapezoid on a Gaussian: spectrally accurate)
+_NORM_NREF   = 4096   # log-spaced reference grid for f(z) = dVc/dz or p_bkg
+
+
+def _local_quadrature_norm(mu, sigma, z_ref, f_ref, n_sigma=_NORM_NSIGMA, n_quad=_NORM_NQUAD):
+  r"""Exact per-galaxy normalization :math:`\int N(z;\mu_j,\sigma_j)\, f(z)\, dz`.
+
+  Evaluated for all galaxies at once (vectorized, no Python loop over galaxies) by
+  trapezoid quadrature on ``n_quad`` nodes spanning ``[max(mu - n_sigma*sigma, 0),
+  mu + n_sigma*sigma]``, with ``f`` interpolated (linear in log z) from the dense,
+  log-spaced reference table ``(z_ref, f_ref)``. Because the nodes are placed relative
+  to each galaxy's own ``mu, sigma``, this resolves arbitrarily narrow kernels and can
+  never underflow to 0 (the failure of the old ``trapz`` over the shared z-grid), and it
+  does not assume ``f`` is smooth across the kernel (the failure of the former ``f(mu)``
+  shortcut for wide ``z_err`` at low z). Returns ``inf`` where the integral is not
+  positive (e.g. kernel entirely outside the support of ``f``), so that such a galaxy
+  contributes 0 instead of NaN.
+  """
+  lo = np.maximum(mu - n_sigma * sigma, 0.)
+  hi = mu + n_sigma * sigma
+  t = np.linspace(0., 1., n_quad)
+  zq = lo[:, None] + (hi - lo)[:, None] * t[None, :]                       # (Ngal, Nq)
+  fq = np.interp(np.log(np.maximum(zq, z_ref[0])), np.log(z_ref), f_ref)   # (Ngal, Nq)
+  integrand = _gaussian(zq, mu[:, None], sigma[:, None]) * fq
+  norm = np.sum(0.5 * (integrand[:, 1:] + integrand[:, :-1]) * np.diff(zq, axis=1), axis=1)
+  return np.where(norm > 0., norm, np.inf)
+
+
+def _reference_table(z_grid, mu, sigma, f_callable, cosmo_params, n_sigma=_NORM_NSIGMA):
+  """Dense log-spaced table of ``f(z)`` covering every galaxy's quadrature window."""
+  z_hi = max(float(z_grid[-1]), float(np.max(mu + n_sigma * sigma)))
+  z_ref = np.geomspace(1e-6, z_hi, _NORM_NREF)
+  f_ref = np.asarray(f_callable(cosmo_params, jnp.asarray(z_ref)), dtype=np.float64)
+  return z_ref, f_ref
+
+
+def _sum_gaussians(z_grid, mu, sigma, cosmo_params, f_callable, weights=None):
+  """Weight-averaged sum of per-galaxy kernels ``N(z; mu_j, sigma_j) f(z) / norm_j`` on ``z_grid``.
+
+  Each kernel is divided by its exact integral ``int N f dz`` (local quadrature), so it integrates to 1 over z.
+  The sum is divided by sum(weights), so the result integrates to ~1 per sky pixel.
+  """
   if len(mu) == 0:
     return np.zeros_like(z_grid)
   if weights is None:
     weights = np.ones(len(mu))
-  zgrid = z_grid[:, np.newaxis]
-  gauss = _gaussian(zgrid, mu, sigma)
-  dVcdz_grid = np.asarray(dVcdz_at_z(cosmo_params, jnp.asarray(z_grid)))
-  gauss *= dVcdz_grid[:, np.newaxis]
-  # Analytic per-galaxy normalization (a Gaussian integrates to 1 exactly;
-  # dVc/dz is smooth on scales >> any realistic z_err, so it's pulled out of
-  # the integral and evaluated at the galaxy's own z) instead of
-  # trapz(gauss, zgrid, axis=0): the discretized integral is 0 exactly
-  # whenever a narrow-z_err galaxy's kernel underflows at every sampled grid
-  # point (grid too coarse relative to that galaxy's z_err), which turns
-  # gauss/norm into 0/0 = NaN and -- since this is a per-event, per-pixel SUM
-  # over every matched galaxy -- silently wipes the entire pixel's p_cat(z)
-  # to zero via the isfinite() guard below, discarding every other matched
-  # galaxy's perfectly good contribution along with it. This was confirmed
-  # directly against GWTC-5/GLADE+: events with large sky pixels (coarse
-  # nside) and tens of thousands of matched galaxies were *guaranteed* to
-  # hit at least one such galaxy -- switching to float64 only reduced the
-  # per-galaxy failure rate (~1.1% -> ~0.4%), it did not eliminate it, since
-  # the failure probability scales with how many galaxies are summed per
-  # pixel, not with float precision.
-  # Performance: get the per-galaxy norm by linearly interpolating dVcdz_grid
-  # (computed once above, same cost as before this fix) rather than calling
-  # dVcdz_at_z directly on `mu`. A pixel can carry tens of thousands of
-  # matched galaxies, so a fresh cosmological evaluation per galaxy is
-  # 50-100x more work than the single ~z_grid-sized call this used to be.
-  # dVc/dz varies smoothly on scales >> the z_grid spacing -- the same
-  # smoothness assumption the original trapz-based normalization relied on
-  # -- so interpolating it introduces no meaningful error.
-  norm = np.interp(mu, z_grid, dVcdz_grid)
-  return np.sum(weights * gauss / norm, axis=1) / np.sum(weights)
+  mu, sigma, weights = (np.asarray(x, dtype=np.float64) for x in (mu, sigma, weights))
+  z_grid = np.asarray(z_grid, dtype=np.float64)
+  f_grid = np.asarray(f_callable(cosmo_params, jnp.asarray(z_grid)), dtype=np.float64)
+  gauss = _gaussian(z_grid[:, np.newaxis], mu, sigma) * f_grid[:, np.newaxis]
+  z_ref, f_ref = _reference_table(z_grid, mu, sigma, f_callable, cosmo_params)
+  nrm = _local_quadrature_norm(mu, sigma, z_ref, f_ref)
+  return np.sum(weights * gauss / nrm, axis=1) / np.sum(weights)
+
+
+def _sum_gaussians_ucv(z_grid, mu, sigma, cosmo_params, weights=None):
+  """Galaxy kernels weighted by the comoving volume element dVc/dz (uniform comoving density)."""
+  return _sum_gaussians(z_grid, mu, sigma, cosmo_params, dVcdz_at_z, weights)
 
 
 def _sum_gaussians_pbkg(z_grid, mu, sigma, cosmo_params, p_bkg, weights=None):
-  if len(mu) == 0:
-    return np.zeros_like(z_grid)
-  if weights is None:
-    weights = np.ones(len(mu))
-  zgrid = z_grid[:, np.newaxis]
-  p_bkg_grid = np.asarray(p_bkg(cosmo_params, jnp.asarray(z_grid)))
-  gauss = _gaussian(zgrid, mu, sigma) * p_bkg_grid[:, np.newaxis]
-  # Same fix as _sum_gaussians_ucv above: analytic per-galaxy norm (p_bkg
-  # evaluated at the galaxy's own z) instead of a grid-dependent trapz that
-  # can spuriously vanish for narrow-z_err galaxies on a coarse z_grid.
-  # Also interpolated rather than evaluated directly at `mu` for the same
-  # performance reason as above (p_bkg_grid is computed once, at the same
-  # cost as before this fix).
-  norm = np.interp(mu, z_grid, p_bkg_grid)
-  return np.sum(weights * gauss / norm, axis=1) / np.sum(weights)
+  """Galaxy kernels weighted by the completeness object's background p_bkg(z)."""
+  return _sum_gaussians(z_grid, mu, sigma, cosmo_params, p_bkg, weights)
