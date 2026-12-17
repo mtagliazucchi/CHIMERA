@@ -1,0 +1,41 @@
+[tags]
+mass = "bpl_valley_weibull"
+
+[sampler]
+n_particles = 512
+n_steps = 5
+n_total = 8192
+
+[mass]
+type = "bpl_valley_weibull"
+
+# Mass priors: shared parameters identical to bpl3p GWTC-6 (paper prior table); Weibull/valley-specific (k_w, lambda_w, m_v, sigma_v) unchanged. lambda_1 kept Beta(1,2).
+[mass.priors]
+alpha_1 = {dist = "uniform", low = -1.0, high = 7.0}
+alpha_2 = {dist = "uniform", low = -1.0, high = 6.0}
+beta_bottom = {dist = "uniform", low = -1.0, high = 5.0}
+beta_top = {dist = "uniform", low = 0.0, high = 6.0}
+mu_g1 = {dist = "uniform", low = 6.0, high = 12.0}
+sigma_g1 = {dist = "uniform", low = 0.4, high = 5.0}
+k_w = {dist = "uniform", low = 1.0, high = 8.0}
+lambda_w = {dist = "uniform", low = 5.0, high = 100.0}
+mu_g3 = {dist = "uniform", low = 40.0, high = 80.0}
+sigma_g3 = {dist = "uniform", low = 0.4, high = 30.0}
+lambda_g = {dist = "uniform", low = 0.0, high = 1.0}
+lambda_1 = {dist = "beta", alpha = 1, beta = 2, low = 0.0, high = 1.0}
+lambda_2 = {dist = "uniform", low = 0.0, high = 1.0}
+bottomsmooth = {dist = "loguniform", low = 0.01, high = 1.0}
+topsmooth = {dist = "loguniform", low = 0.001, high = 10.0}
+m_v = {dist = "uniform", low = 3.0, high = 7.0}
+sigma_v = {dist = "uniform", low = 0.2, high = 1.0}
+deep = {dist = "uniform", low = 0.0, high = 1.0}
+m_low = {dist = "uniform", low = 1.0, high = 1.4}
+m_high = {dist = "uniform", low = 50.0, high = 300.0}
+
+[cosmo.priors]
+H0 = {dist = "uniform", low = 10.0, high = 200.0}
+
+[rate.priors]
+gamma = {dist = "uniform", low = 0.0, high = 12.0}
+kappa = {dist = "uniform", low = 0.0, high = 6.0}
+zp = {dist = "uniform", low = 0.0, high = 4.0}

@@ -1,0 +1,3 @@
+[site]
+data_dir = "/leonardo_work/IscrC_MLGW/real_data/data"
+chain_dir = "/leonardo_work/IscrC_MLGW/real_data/res"

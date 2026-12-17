@@ -1,0 +1,5 @@
+# Per-pixel completeness.
+[tags]
+pp = "_pp"
+[catalog]
+per_pixel_completeness = true

@@ -1,0 +1,26 @@
+# Environment for pipeline/ only: CHIMERA and the three local packages it needs. The large shared env
+# (softwares/envs/gw: wdflow, Wavefier, icarogw, ...) is untouched.
+#   uv run --project pipeline python pipeline/run.py laptop gwtc6 spectral bpl2p
+#   uv sync --project pipeline --group gpu        # CUDA jax, only on machines with a suitable driver
+[project]
+name = "chimera-pipeline"
+version = "0"
+requires-python = ">=3.12"
+dependencies = [
+  "chimera-gw[samplers,plots]", "kdexpress", "tempest-sampler",
+  "numpy>=2", "scipy", "h5py", "healpy", "astropy", "pandas",
+  "jax", "equinox",
+  "xarray", "arviz", "h5netcdf", "netcdf4",   # chain files
+]
+
+[dependency-groups]
+dev = ["pytest", "ipykernel"]
+gpu = ["jax[cuda13]"]                          # needs driver >= 580
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+chimera-gw      = { path = "..",              editable = true }
+kdexpress       = { path = "../../KDExpress", editable = true }
+tempest-sampler = { path = "../../tempest",   editable = true }

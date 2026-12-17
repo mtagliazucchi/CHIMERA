@@ -1,0 +1,8 @@
+# icarogw's own m_thr map; per-pixel completeness. Needs mode "mth".
+[tags]
+map = "_icmap"
+pp = "_pp"
+catalog = "_mthcut_icmap"
+[catalog]
+mth_map_file = "mth_map_icarogw_nside128.fits"
+per_pixel_completeness = true

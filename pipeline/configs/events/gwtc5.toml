@@ -1,0 +1,6 @@
+[tags]
+events = "gwtc5"
+[run]
+pe_file = "gwtc5_far0.25_PE.h5"
+pe_prior_file = "gwtc5_far0.25_PE_pe_prior.npy"
+inj_file = "gwtc5_far0.25_injections.h5"

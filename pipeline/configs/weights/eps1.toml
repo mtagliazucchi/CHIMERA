@@ -1,0 +1,5 @@
+# Luminosity-weighted hosts.
+[tags]
+weights = "_eps1"
+[catalog]
+host_weight_eps = 1.0

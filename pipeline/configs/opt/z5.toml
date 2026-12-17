@@ -1,0 +1,5 @@
+# Older spectral / experimental setup.
+[cosmo]
+z_max = 5.0
+[hyperlikelihood]
+z_grids_res = 300

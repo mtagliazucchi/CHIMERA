@@ -1,0 +1,37 @@
+[tags]
+mode = "_darksiren_mask"
+
+[hyperlikelihood]
+kind_kde = "single-1d-fft"
+kernel = "gaussian"
+
+[catalog]
+completeness = "mask"
+log_z_grid_kde = true          # required with "*-fft": without it a spurious maximum appears at low H0
+dir_catalog = "{data_dir}"
+galaxy_catalog_file = "glade_plus_ks_catalog.h5"
+z_int_range = [1e-4, 10.0]
+z_err = "None"
+z_conf_range = 5                # keep a number: a list crashes compute_z_grids on recent jax
+p_cat_cache = "{data_dir}/p_cat_{events}{catalog}{weights}.h5"
+gw_pixel_cache_prefix = "{data_dir}/{events}"
+
+mask_file = "completeness_masks_4x_pix32False_z1em4to10.h5"
+compl_cache_file = "{data_dir}/completeness_interpolants_4x_pix32False_z1em4to10_nzbin1000{weights}.h5"
+nmasks = 4
+nside = 32
+z_int_res = 5000
+Nz_to_bin = 1000
+
+[catalog.schechter]
+alpha = -1.09
+M_star = -23.39
+phi_star = 0.0102
+M_bright = -27.0
+M_faint = -19.0
+
+[catalog.pixelization]
+nside_list = [128, 64, 32, 16, 8, 4, 2]
+mean_npixels_event = 15
+sky_conf = 0.9
+

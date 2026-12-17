@@ -1,0 +1,34 @@
+[tags]
+mass = "randomfeatures_joint"
+
+[sampler]
+n_particles = 256
+n_steps = 5
+n_total = 4096
+
+[mass]
+type = "random_features_joint"
+n_features = 64
+activation = "cos"    # or "tanh"
+feature_scales = [1.0, 0.3, 0.1, 0.03]
+scale_prior_width = 0.2
+target_std_g = 1.2
+# 2-D normalisation grid resolution -- deliberately higher than the paired
+# model's 1-D default (500); see random_features_joint_density's docstring
+# on why 800x800 is itself only a starting point, not a fully converged
+# choice, if you widen w_out's prior or shrink feature_scales further.
+mc_grid_res = 800
+q_grid_res = 800
+
+[mass.priors]
+mc_low = {dist = "uniform", low = 1.5, high = 5.0}
+mc_high = {dist = "uniform", low = 40.0, high = 100.0}
+q_low = {dist = "uniform", low = 0.02, high = 0.3}
+
+[cosmo.priors]
+H0 = {dist = "uniform", low = 10.0, high = 200.0}
+
+[rate.priors]
+gamma = {dist = "uniform", low = 0.0, high = 12.0}
+kappa = {dist = "uniform", low = 0.0, high = 6.0}
+zp = {dist = "uniform", low = 0.0, high = 4.0}

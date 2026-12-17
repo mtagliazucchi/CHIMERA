@@ -1,0 +1,6 @@
+# Luminosity-weighted hosts with K-band K-correction.
+[tags]
+weights = "_eps1_kcorr"
+[catalog]
+host_weight_eps = 1.0
+host_weight_kcorr = "K"

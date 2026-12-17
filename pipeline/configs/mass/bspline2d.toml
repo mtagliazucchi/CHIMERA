@@ -1,0 +1,36 @@
+[tags]
+mass = "bspline2d_m1m2"
+
+[sampler]
+n_particles = 256
+n_steps = 5
+n_total = 4096
+
+[mass]
+type = "bspline2d_m1m2"
+n_basis = 12                  # shared basis size for BOTH m1 and m2
+degree = 3                    # B-spline degree (cubic)
+knot_spacing = "log"          # shared knot placement for BOTH axes
+spline_grid_res = 1000        # per-axis B-spline evaluation grid
+# 2-D normalisation grid resolution -- see bspline2d_m1m2_density's
+# docstring for the accuracy-vs-cost tradeoff.
+m_grid_res = 800
+# Shared prior for every live-band `coeffs` element (not set per-element --
+# see models.py's BSpline2DM1M2Spec docstring). "norm" -> i.i.d.
+# N(0, coeffs_prior_scale) (the original whitened-weights default);
+# "uniform" -> i.i.d. Uniform(-coeffs_prior_scale, +coeffs_prior_scale).
+# Both knobs are optional; these are the defaults if omitted.
+coeffs_prior = "norm"          # "norm" or "uniform"
+coeffs_prior_scale = 1.0       # std for "norm", half-width for "uniform"
+
+[mass.priors]
+m_min = {dist = "uniform", low = 1.5, high = 10.0}
+m_max = {dist = "uniform", low = 40.0, high = 120.0}
+
+[cosmo.priors]
+H0 = {dist = "uniform", low = 10.0, high = 200.0}
+
+[rate.priors]
+gamma = {dist = "uniform", low = 0.0, high = 12.0}
+kappa = {dist = "uniform", low = 0.0, high = 6.0}
+zp = {dist = "uniform", low = 0.0, high = 4.0}

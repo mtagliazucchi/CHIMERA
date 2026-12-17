@@ -1,0 +1,30 @@
+[tags]
+mass = "randomfeatures_paired"
+
+[sampler]
+n_particles = 256
+n_steps = 5
+n_total = 4096
+
+[mass]
+type = "random_features_paired"
+n_features = 64
+activation = "cos"    # or "tanh"
+feature_scales = [1.0, 0.3, 0.1, 0.03]
+scale_prior_width = 0.2
+target_std_g = 1.2
+m_low_fixed = 0.9
+m_high_fixed = 124.0
+
+[mass.priors]
+beta = {dist = "uniform", low = -4.0, high = 12.0}
+m_low = {dist = "uniform", low = 0.4, high = 1.4}
+m_high = {dist = "uniform", low = 50.0, high = 200.0}
+
+[cosmo.priors]
+H0 = {dist = "uniform", low = 10.0, high = 200.0}
+
+[rate.priors]
+gamma = {dist = "uniform", low = 0.0, high = 12.0}
+kappa = {dist = "uniform", low = 0.0, high = 6.0}
+zp = {dist = "uniform", low = 0.0, high = 4.0}

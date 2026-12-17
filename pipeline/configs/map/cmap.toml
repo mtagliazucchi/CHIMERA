@@ -1,0 +1,10 @@
+# m_thr map built by CHIMERA with icarogw's recipe; per-pixel completeness; event nside <= 64. Needs mode "mth".
+[tags]
+map = "_cmap"
+pp = "_pp"
+catalog = "_mthcut_cmap"
+[catalog]
+mth_map_file = "mth_map_chimera_icarogwrecipe_nside128_pixel_indexNone_mingals1.fits"
+per_pixel_completeness = true
+[catalog.pixelization]
+nside_list = [64, 32, 16, 8, 4, 2]

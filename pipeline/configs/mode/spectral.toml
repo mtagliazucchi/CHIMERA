@@ -1,0 +1,4 @@
+# No [catalog] section = spectral sirens.
+[hyperlikelihood]
+kind_kde = "fft"
+kernel = "epan"

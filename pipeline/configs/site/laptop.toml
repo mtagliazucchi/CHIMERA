@@ -1,0 +1,3 @@
+[site]
+data_dir = "/home/mt/projects/gwtc-dark-sirens/data"
+chain_dir = "/home/mt/projects/gwtc-dark-sirens/res"

@@ -1,0 +1,31 @@
+[tags]
+mass = "nn_density"
+
+[sampler]
+n_particles = 1024
+n_steps = 8
+n_total = 4096
+
+[mass]
+type = "nn_density"
+input_size = 1
+hidden_sizes = [16, 16]
+m_low_fixed = 0.9    # fixed mass range used only to build the initial/default instance
+m_high_fixed = 124.0
+break_symmetry = true    # ordering+positivity bias reparameterization -- kills the hidden-unit permutation/sign degeneracy (see nn.py)
+hidden_prior_mult = 1.5  # Xavier/LeCun-style fan-in calibration multiplier
+target_std_g = 2.5       # desired std of g(x), the network's log-density output
+bias_prior_scale = 1.0
+
+[mass.priors]
+beta = {dist = "uniform", low = -4.0, high = 12.0}
+m_low = {dist = "uniform", low = 0.4, high = 1.4}
+m_high = {dist = "uniform", low = 50.0, high = 200.0}
+
+[cosmo.priors]
+H0 = {dist = "uniform", low = 10.0, high = 200.0}
+
+[rate.priors]
+gamma = {dist = "uniform", low = 0.0, high = 12.0}
+kappa = {dist = "uniform", low = 0.0, high = 6.0}
+zp = {dist = "uniform", low = 0.0, high = 4.0}
