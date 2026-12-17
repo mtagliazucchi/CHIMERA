@@ -47,3 +47,9 @@ Dockerfile
 # Claude outputs
 Claude outputs/
 .claude/
+CLAUDE.md
+AGENTS.md
+
+# Local-only experimental mass models (not for upstream)
+CHIMERA/population/mass/paired/bpl_valley_weibull.py
+CHIMERA/population/mass/paired/bpl_valley_gamma.py

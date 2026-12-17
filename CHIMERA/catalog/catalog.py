@@ -8,7 +8,7 @@ import h5py
 
 from ..utils.config import logger
 from ..utils import angles
-from ..population.cosmo import dVcdz_at_z
+from ..population.cosmo import dVcdz_at_z, dL_at_z
 from .completeness import mask_completeness
 from ..data import theta_pe_det, load_galaxy_catalog
 
@@ -18,6 +18,8 @@ __all__ = [
     "precompute_p_cat",
     "save_p_cat",
     "load_p_cat",
+    "allsky_selection_curve",
+    "selection_averaged_catalog",
 ]
 
 # `[catalog] z_err` sentinel strings (case-insensitive) meaning "use the
@@ -70,7 +72,7 @@ class pixelated_catalog(object):
         Padded pixels are flagged with ``-100``.
     N_gal (jnp.ndarray): Number of galaxies contributing to each event, shape ``(Nev,)``.
     P_compl (jnp.ndarray): Completeness evaluated on the analysis redshift grids,
-        shape ``(Nev, 1, Nz)`` (broadcast-ready over the pixel axis).
+        shape ``(Nev, 1, Nz)`` (event-averaged, broadcast over the pixel axis) or ``(Nev, Npix, Nz)`` (per-pixel completeness).
 
   Typical usage::
 
@@ -125,9 +127,55 @@ class pixelated_catalog(object):
     return jnp.where(self.p_cat != -100., p_gal, -100.)
 
 
+def host_weights(z, mag, cosmo, M_star, eps=1.0, z_floor=1e-4, kcorr=None):
+  r"""Per-galaxy host-probability weights :math:`w_j = (L_j / L_*)^{\epsilon}` (gwcosmo/icarogw convention).
+
+  ``eps = 0`` gives uniform (number) weighting -- the pipeline default, for which ``None`` should be passed instead
+  of weights -- and ``eps = 1`` luminosity weighting (host probability proportional to the galaxy's luminosity in the
+  catalog band). The luminosity is obtained from the apparent magnitude ``mag`` and the redshift ``z`` in the
+  fiducial ``cosmo`` (no K-correction by default, as in :class:`CHIMERA.catalog.completeness.mth_completeness`; see
+  ``kcorr`` to include it as icarogw/gwcosmo do in the line-of-sight prior), and expressed
+  in units of ``L_*``, where ``M_star`` is the characteristic magnitude shifted to that cosmology
+  (``M_star_h1 + 5 log10(h)``, the same shift ``schechter_mags`` applies). Use the *same* ``cosmo``/``M_star`` as the
+  :class:`CHIMERA.utils.mags.SchechterLF` whose ``weighted_number_density(eps)`` is the completeness reference.
+  Only ratios of weights matter for p_cat (normalized per pixel), the absolute scale matters for the completeness.
+
+  Args:
+    z (array): galaxy redshifts; clipped below at ``z_floor`` (the luminosity distance vanishes at z=0).
+    mag (array): apparent magnitudes (e.g. ``K_mag``).
+    cosmo (eqx.Module): fiducial cosmology (``dL_at_z`` is in Gpc).
+    M_star (float): characteristic absolute magnitude at this cosmology's h, i.e. ``M_star_h1 + 5*log10(h)``.
+    eps (float): host-weight exponent.
+    kcorr (str or None): ``None`` (default) = no K-correction. ``"K"`` = the K_s-band correction used by icarogw's ``kcorr``
+        class for GLADE+ ('K-glade+'; Cole et al. 2001), K(z) = -6 log10(1+z) (z capped at 0.3, as intended there), applied as
+        M_abs = m - mu(z) - K(z); luminosities, hence weights, are then smaller by (1+z)^(-2.4*eps) with respect to no
+        K-correction. It only changes the *relative* weights of galaxies at different z (eps != 0), i.e. the shape of p_cat(z).
+        It is NOT applied to the completeness threshold (icarogw's gwcosmo class uses K=0 there too).
+
+  Returns:
+    np.ndarray (float64) of weights, same shape as ``z``.
+  """
+  z = np.maximum(np.asarray(z, dtype=np.float64), z_floor)
+  dL_Mpc = 1e3 * np.asarray(dL_at_z(cosmo, jnp.asarray(z)), dtype=np.float64)
+  M_abs = np.asarray(mag, dtype=np.float64) - 25. - 5. * np.log10(dL_Mpc)
+  if kcorr is not None:
+    if str(kcorr).upper() != "K":
+      raise ValueError(f"host_weights: kcorr must be None or 'K', got {kcorr!r}")
+    M_abs = M_abs + 6. * np.log10(1. + np.minimum(z, 0.3))     # M = m - mu - K(z), K(z) = -6 log10(1+z)
+  return np.power(10., 0.4 * eps * (M_star - M_abs))
+
+
 ######################################
 # STANDALONE PRECOMPUTATION / I/O    #
 ######################################
+
+def catalog_P_compl(completeness, z_grids):
+  """P_compl array to pair with ``p_cat``: per GW pixel, shape (Nev, Npix, Nz), if the completeness object was
+  built with ``per_pixel=True`` (it then exposes ``P_compl_pixels``); otherwise the event-averaged (Nev, 1, Nz)."""
+  if getattr(completeness, "per_pixel", False):
+    return completeness.P_compl_pixels(z_grids)
+  return completeness.P_compl(z_grids)[:, jnp.newaxis, :]
+
 
 def precompute_p_cat(
     completeness: object,
@@ -314,7 +362,7 @@ def precompute_p_cat(
 
   p_cat   = jnp.asarray(p_cat_list)                                   # (Nev, Npix, Nz)
   N_gal   = jnp.asarray(N_gal_list)                                   # (Nev,)
-  P_compl = completeness.P_compl(z_grids)[:, jnp.newaxis, :]          # (Nev, 1, Nz)
+  P_compl = catalog_P_compl(completeness, z_grids)                    # (Nev, 1, Nz) or (Nev, Npix, Nz)
 
   return p_cat, N_gal, P_compl
 
@@ -434,3 +482,105 @@ def _sum_gaussians_ucv(z_grid, mu, sigma, cosmo_params, weights=None):
 def _sum_gaussians_pbkg(z_grid, mu, sigma, cosmo_params, p_bkg, weights=None):
   """Galaxy kernels weighted by the completeness object's background p_bkg(z)."""
   return _sum_gaussians(z_grid, mu, sigma, cosmo_params, p_bkg, weights)
+
+
+
+##########################################################
+# SKY-AVERAGED SELECTION DENSITY (icarogw `average=True`) #
+##########################################################
+
+def allsky_selection_curve(completeness, cosmo_fid, fname_data_gal, weights=None, mask_gal=None, z_err=0.001,
+                           nside_sky=32, z_range=(1e-4, 10.0)):
+  r"""All-sky average of the catalog + background redshift density, used for the selection term (N_exp).
+
+  icarogw computes the expected number of detections with a *sky-averaged* galaxy density (area-weighted over the whole
+  sky), not with the homogeneous ``p_bkg``. This returns, on a fixed z grid and at the fiducial cosmology,
+
+    s(z) = < fR_pix * p_cat_pix(z) + (1 - P_pix(z)) * p_bkg(z) >_pix ,   (equal-area healpix pixels, ``nside_sky``)
+
+  with ``p_cat_pix`` the weighted sum of unit-normalised galaxy kernels in the pixel (same kernels as ``precompute_p_cat``),
+  ``P_pix(z)`` the mth completeness averaged over the nside-``completeness.nside`` sub-pixels, ``fR_pix = int P_pix p_bkg dz``
+  and ``p_bkg = dVc/dz`` (raw, as ``mth_completeness.p_bkg``). Pixels without a valid m_thr (<= 0) have P = 0 (pure background).
+  Only valid for ``mth_completeness`` (needs ``mth_map``, ``_mu_at_z``, ``_frac_observed``). The H0 dependence of s is exactly
+  (H0_fid/H0)^3 (dVc/dz scales as H0^-3 at fixed Om), applied by :class:`selection_averaged_catalog`.
+
+  Returns ``(z, s, p_bkg)`` as numpy arrays (all at the fiducial cosmology).
+  """
+  import healpy as hp
+  for attr in ("mth_map", "_mu_at_z", "_frac_observed"):
+    if not hasattr(completeness, attr):
+      raise TypeError("allsky_selection_curve requires an mth_completeness object")
+  data_gal = load_galaxy_catalog(fname_data_gal, backend='numpy')
+  ra, dec, zg, ze = (np.asarray(data_gal[k], dtype=float) for k in ("ra", "dec", "z", "z_err"))
+  w = np.ones_like(zg) if weights is None else np.asarray(weights, dtype=float)
+  if mask_gal is not None:
+    m = np.asarray(mask_gal)
+    ra, dec, zg, ze, w = ra[m], dec[m], zg[m], ze[m], w[m]
+  # per-galaxy z error: catalog value where finite and > 0, else flat z_err*(1+z) (same rule as precompute_p_cat)
+  bad = ~(np.isfinite(ze) & (ze > 0))
+  if bad.any():
+    if isinstance(z_err, str):
+      raise ValueError(f"{int(bad.sum())} galaxies lack a per-galaxy z_err and z_err={z_err!r} gives no fallback")
+    ze = np.where(bad, float(z_err) * (1. + zg), ze)
+
+  z0, z1 = float(z_range[0]), float(z_range[1])
+  parts = [np.geomspace(z0, 0.02, 100, endpoint=False), np.linspace(0.02, min(1.0, z1), 980, endpoint=False)]
+  if z1 > 1.0:
+    parts.append(np.linspace(1.0, z1, 120))
+  zc = np.concatenate(parts)
+
+  npx = hp.nside2npix(nside_sky)
+  pg = hp.ang2pix(nside_sky, np.pi / 2. - dec, ra, nest=False)
+  order = np.argsort(pg); bnd = np.searchsorted(pg[order], np.arange(npx + 1))
+  logger.info(f"allsky_selection_curve: {len(zg):,} galaxies, nside_sky={nside_sky} ({npx} pixels), {len(zc)} z points")
+
+  # p_cat per sky pixel (unit-normalised kernels, divided by the sum of weights -> integrates to ~1 per non-empty pixel)
+  cat_sum = np.zeros(len(zc))
+  # pixel completeness P_pix(z) and fR_pix; background accumulated on the fly (chunked: memory)
+  cosmo_np = cosmo_fid
+  pb = np.asarray(completeness.p_bkg(cosmo_fid, jnp.asarray(zc)), dtype=float)
+  mu = np.asarray(completeness._mu_at_z(jnp.asarray(zc)))
+  mth = np.asarray(completeness.mth_map, dtype=float)
+  nside_m, nest_m = completeness.nside, completeness.nest
+  th, ph = hp.pix2ang(nside_m, np.arange(hp.nside2npix(nside_m)), nest=nest_m)
+  p_sky_of_m = hp.ang2pix(nside_sky, th, ph, nest=False)
+  Ppix = np.zeros((npx, len(zc))); cnt = np.zeros(npx)
+  for c0 in range(0, len(mth), 4096):
+    sl = slice(c0, c0 + 4096); m_ = mth[sl]; g_ = m_ > 0
+    if not g_.any():
+      np.add.at(cnt, p_sky_of_m[sl], 1); continue
+    F = np.zeros((len(m_), len(zc)))
+    F[g_] = np.asarray(completeness._frac_observed(jnp.asarray(m_[g_][:, None] - mu[None, :])))
+    np.add.at(Ppix, p_sky_of_m[sl], F); np.add.at(cnt, p_sky_of_m[sl], 1)
+  Ppix /= np.maximum(cnt, 1)[:, None]
+  fR = np.trapezoid(Ppix * pb[None, :], zc, axis=1)
+
+  for p in range(npx):
+    ii = order[bnd[p]:bnd[p + 1]]
+    ii = ii[(zg[ii] > zc[0]) & (zg[ii] < zc[-1])]
+    if len(ii):
+      pc = _sum_gaussians_ucv(zc, zg[ii], ze[ii], cosmo_np, weights=w[ii])
+      cat_sum += fR[p] * np.nan_to_num(pc)
+  s = (cat_sum + np.sum(1. - Ppix, axis=0) * pb) / npx
+  return zc, s, pb
+
+
+class selection_averaged_catalog(pixelated_catalog):
+  """``pixelated_catalog`` whose ``p_bkg`` (the redshift density used by the selection / N_exp, via ``pop_rate_det``) is the
+  all-sky-averaged catalog + background density ``s(z)`` of :func:`allsky_selection_curve`, scaled by (H0_fid/H0)^3.
+  The likelihood term ``p_gal`` is unchanged (it keeps the completeness object's own ``p_bkg``)."""
+
+  def __init__(self, base: pixelated_catalog, z_curve, s_curve, H0_fid: float):
+    self.__dict__.update(base.__dict__)
+    self._z_curve = jnp.asarray(z_curve); self._s_curve = jnp.asarray(s_curve); self._H0_fid = float(H0_fid)
+    # instance attribute: shadows the p_bkg bound in pixelated_catalog.__init__ (p_gal below does not use it)
+    self.p_bkg = self._p_bkg_selection
+
+  def _p_bkg_selection(self, cosmo_lambdas, z, distances=None):
+    return jnp.interp(z, self._z_curve, self._s_curve, left=0., right=0.) * (self._H0_fid / cosmo_lambdas.H0) ** 3
+
+  def p_gal(self, cosmo_lambdas, z, dL=None):
+    fR    = jnp.atleast_3d(self.fR(cosmo_lambdas))
+    p_bkg = self.completeness.p_bkg(cosmo_lambdas, z, dL)[:, jnp.newaxis, :]
+    p_gal = fR * self.p_cat + (1. - self.P_compl) * p_bkg
+    return jnp.where(self.p_cat != -100., p_gal, -100.)

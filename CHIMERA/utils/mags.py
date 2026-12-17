@@ -315,6 +315,19 @@ class SchechterLF:
     z = jnp.atleast_1d(z)
     return jnp.full_like(z, self._n0)
 
+  def weighted_number_density(self, z, eps=0.):
+    r"""Fixed theoretical *host-weighted* comoving density, :math:`\int (L/L_*)^\epsilon \phi(M)\,dM`
+    over ``[M_bright, M_faint]``, broadcast to the shape of ``z``. Same convention as :meth:`number_density`
+    (to which it reduces for ``eps=0``), in units of ``L_*^eps`` per Mpc^3. It is the reference to pair with
+    galaxies weighted by ``CHIMERA.catalog.catalog.host_weights(..., eps=eps)``, i.e. with
+    :math:`w_j = (L_j/L_*)^\epsilon` (``eps=1``: luminosity-weighted host probability).
+    """
+    z = jnp.atleast_1d(z)
+    M_grid = jnp.linspace(self.M_bright, self.M_faint, self.M_int_res)
+    phi = schechter_mags(M_grid, self.alpha, self.M_star, self.phi_star, self.h)
+    x_eps = jnp.power(10., 0.4 * eps * (self.M_star + 5. * jnp.log10(self.h) - M_grid))   # (L/L*)^eps, same h-shifted M*
+    return jnp.full_like(z, trapz(x_eps * phi, M_grid))
+
 
 
 

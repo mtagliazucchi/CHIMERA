@@ -59,6 +59,7 @@ class hyperlikelihood(object):
     binning: bool = True,
     num_bins: int = 200,
     log_z_grid_kde: bool = False,
+    pe_neff_full: Optional[Number] = None,
   ):
 
     # Initialize attributes
@@ -68,6 +69,13 @@ class hyperlikelihood(object):
     self.z_int_res = z_grids_res
     self.selection_function = selection_function
     self.pe_neff = pe_neff
+    # pe_neff_full: if not None (pixelated mode only), points of hyperparameter space where ANY event has an effective
+    # number of PE samples below this value, computed with the FULL importance weights (mass x catalog/rate z-prior
+    # at each sample's own redshift and sky pixel / PE prior / jacobian) -- the same estimator icarogw cuts on with
+    # `neffPE` -- are rejected (log_hyperlike = -inf). `pe_neff` above only looks at mass weights and, with the
+    # z-integral done on a grid, never sees the noise of a spiky catalog term at low H0. NB: scale the threshold with
+    # the number of PE samples per event (icarogw production uses neffPE=10 on 2048 samples/event).
+    self.pe_neff_full = pe_neff_full
     self.inj_neff = inj_neff if inj_neff is not None else 5*self.nevents
     self.kind_kde = kind_kde
     self.kernel = kernel
@@ -517,6 +525,40 @@ class hyperlikelihood(object):
   # hyper-likelihood computation #
   ################################
 
+  def neff_pe_full(self, pop_lambdas):
+    r"""Per-event effective number of PE samples with the full importance weights (pixelated mode only).
+
+    w_k = p(m1,m2 | lambda)(source frame) * p_z(z_k, pix_k) / [(1+z_k)^2 dL/dz(z_k) * pe_prior_k], with
+    p_z = p_gal * R(z)/(1+z) interpolated linearly on the event's z grid at each sample's redshift and in the
+    pixel that contains the sample. Neff = (sum w)^2 / sum w^2. Shape (Nevents,)."""
+    assert self.pixelated, "neff_pe_full is only defined for pixelated (dark-siren) likelihoods"
+    th_src, mass_w, _ = get_theta_src_and_weights(pop_lambdas, self.theta_gw_det, return_neffs=True)
+    p_z = p_cbc(pop_lambdas, self.z_grids)                                   # (Nev, Npix, Nz)
+    p_z = jnp.where(jnp.isfinite(p_z) & (p_z > 0.), p_z, 0.)                 # padded pixels carry -100
+    z = th_src.z                                                              # (Nev, Ns)
+    jac = ddLdz_at_z(pop_lambdas.cosmo, z) * (1. + z) ** 2
+
+    def one_event(zg, pz, pix_list, pix_samp, zs):
+      match = pix_samp[:, None] == pix_list[None, :]                          # (Ns, Npix)
+      found = jnp.any(match, axis=1)
+      j = jnp.argmax(match, axis=1)
+      i = jnp.clip(jnp.searchsorted(zg, zs) - 1, 0, zg.shape[0] - 2)
+      t = jnp.clip((zs - zg[i]) / (zg[i + 1] - zg[i]), 0., 1.)
+      p = (1. - t) * pz[j, i] + t * pz[j, i + 1]
+      inside = (zs >= zg[0]) & (zs <= zg[-1])
+      return jnp.where(found & inside, p, 0.)
+
+    p_samp = jax.vmap(one_event)(self.z_grids, p_z, self.theta_gw_det.pixels_opt_nsides,
+                                 self.theta_gw_det.pixels_pe_opt_nside, z)    # (Nev, Ns)
+    w = mass_w * p_samp / jac
+    sw, sw2 = jnp.sum(w, axis=-1), jnp.sum(w ** 2, axis=-1)
+    return jnp.where(sw2 > 0., sw ** 2 / jnp.where(sw2 > 0., sw2, 1.), 0.)
+
+  @partial(jax.jit, static_argnums=(0,))
+  def compute_neff_pe_full(self, **hyper_lambdas):
+    """Diagnostic: per-event full-weight PE Neff at the given hyperparameters (Nevents,)."""
+    return self.neff_pe_full(self.population.update(**hyper_lambdas))
+
   @partial(jax.jit, static_argnums=(0,))
   def compute_all(self, **hyper_lambdas):
     pop_lambdas = self.population.update(**hyper_lambdas)
@@ -555,6 +597,8 @@ class hyperlikelihood(object):
 
     events_valid = num_valid & N_exp_ok
     all_valid = jnp.all(events_valid, axis=-1) & neff_cond
+    if self.pe_neff_full is not None and self.pixelated:
+      all_valid = all_valid & jnp.all(self.neff_pe_full(pop_lambdas) >= self.pe_neff_full)
 
     if not pop_lambdas.scale_free:
         log_like_num_evs = log_like_num_evs + jnp.log(pop_lambdas.R0 * pop_lambdas.Tobs)

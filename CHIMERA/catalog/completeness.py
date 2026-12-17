@@ -265,9 +265,13 @@ class mask_completeness(object):
 
                dir_masks: str = None,
                dir_compl: str = None,
+               per_pixel: bool = False,
               ):
 
     logger.info(f"Initializing `masked_completeness`:")
+    # per_pixel=True: the catalog term uses each GW pixel's own mask completeness curve, (Nev, Npix, Nz), instead of
+    # the event average (Nev, 1, Nz); `fR` is per pixel in both modes. See `P_compl_pixels`.
+    self.per_pixel = bool(per_pixel)
 
     self.attr_mask = ["nmasks", "nside", "nest", "npix", "pixarea", "sky_area_mask"]
     self.data_mask = ["ngal_pix", "healpix2mask", "mask_gal", "npix_mask", "ngal_mask"]
@@ -553,6 +557,16 @@ class mask_completeness(object):
     # Map the processing over all events
     return jax.vmap(process_event)(self.gw_mask_idxs, self.gw_valid, z_grids)
 
+  def P_compl_pixels(self, z_grids):
+    """Per-pixel completeness on the analysis z grids: shape (Nev, Npix, Nz). Each GW pixel gets the curve of the
+    mask it falls in (no averaging over the event's pixels); padded pixels are set to 0 (they are masked out by
+    `p_cat == -100` downstream, and 0 keeps gradients finite)."""
+    def process_event(event_mask_idxs, event_valid, event_z_grid):
+        pc_pix = jax.vmap(lambda m_id: interp(event_z_grid, self.z_int_grid, self.completeness[m_id]))(event_mask_idxs)
+        return jnp.where(event_valid[:, jnp.newaxis], pc_pix, 0.)
+
+    return jax.vmap(process_event)(self.gw_mask_idxs, self.gw_valid, z_grids)
+
 
   def p_bkg(self, cosmo_obj, z, distances=None):
     """Compute background probability at arbitrary redshifts, normalized over the range defined by self.z_int_grid.
@@ -697,10 +711,11 @@ def compute_completeness(cosmo_params, rho_gal_theo, z_grid, z_gal, sky_area,
 # monotonic under either convention.
 
 
-def _luminosity_weight(M):
-  """Luminosity weight L(M) ∝ 10**(-0.4*M), used to luminosity-weight the Schechter LF
-  (matches `luminosity_weights` in the reference script)."""
-  return jnp.power(10., -0.4*M)
+def _luminosity_weight(M, eps=1.):
+  """Host weight L(M)^eps ∝ 10**(-0.4*eps*M), used to weight the Schechter LF. eps=1 is the
+  luminosity weight of the reference script (`luminosity_weights`); eps=0 gives unit weights
+  (plain number-count completeness). Constant factors cancel in the normalized ratio F(M)."""
+  return jnp.power(10., -0.4*eps*M)
 
 
 class mth_completeness(object):
@@ -761,6 +776,11 @@ class mth_completeness(object):
       ``[1e-4, 10.]`` (kept away from 0 to avoid a divergent distance modulus).
     z_int_res (int, optional): resolution of the ``fR`` redshift grid. Defaults to 1000.
     z_min, z_max (float, optional): enforce ``p_bkg = 0`` outside ``[z_min, z_max]``.
+    per_pixel (bool, optional): keep ``P_compl``/``fR`` per GW pixel (see ``P_compl_pixels``) rather than averaged
+      over each event's pixels. Defaults to False.
+    eps (float, optional): host-weight exponent, weight ``(L/L*)^eps`` in the Schechter integrals of
+      the completeness fraction. ``1`` (default) = luminosity-weighted (original behaviour); ``0`` =
+      unweighted number-count fraction. Pair it with the ``p_cat`` built with the same ``host_weight_eps``.
 
   Example (reproducing the paper's DES r-band / GLADE+ Ks-band parameters,
   ``H0=100`` convention, i.e. unshifted)::
@@ -788,6 +808,8 @@ class mth_completeness(object):
                z_int_res: int = 1000,
                z_min: float = 0.,
                z_max: float = jnp.inf,
+               eps: Number = 1.,
+               per_pixel: bool = False,
               ):
 
     logger.info("Initializing `mth_completeness`:")
@@ -803,6 +825,12 @@ class mth_completeness(object):
     self.alpha, self.M_star, self.phi_star = alpha, M_star, phi_star
     self.M_bright, self.M_faint = M_bright, M_faint
     self.M_int_res = M_int_res
+    # host-weight exponent: P_compl is the (L/L*)^eps-weighted Schechter fraction brighter than M_lim.
+    # eps=1 (default) reproduces the original luminosity-weighted behaviour exactly; eps=0 is unweighted.
+    self.eps = float(eps)
+    # per_pixel=True: P_compl and fR are kept per GW pixel, (Nev, Npix, Nz) / (Nev, Npix), using each pixel's own
+    # m_thr, instead of being averaged over the event's pixels (default, (Nev, Nz) / (Nev, 1)).
+    self.per_pixel = bool(per_pixel)
 
     self.z_int_range = z_int_range
     self.z_int_res = z_int_res
@@ -840,7 +868,7 @@ class mth_completeness(object):
     self.M_grid = jnp.linspace(self.M_bright, self.M_faint, self.M_int_res)
 
     integrand = schechter_mags(self.M_grid, self.alpha, self.M_star, self.phi_star) \
-                * _luminosity_weight(self.M_grid)
+                * _luminosity_weight(self.M_grid, self.eps)
 
     cumul = cumtrapz(integrand, self.M_grid)
     self.F_grid = cumul / cumul[-1]
@@ -888,6 +916,10 @@ class mth_completeness(object):
     mth = np.asarray(self.mth_map)[pix_map]
 
     self.gw_mth = jnp.asarray(np.where(valid, mth, np.nan))
+    self._P_int_pix = None
+    if self.per_pixel:   # cosmology-independent: tabulate once on the fR integration grid, not at every fR call
+      z_int_grids = jnp.broadcast_to(self.z_int_grid, (self.gw_mth.shape[0], self.z_int_grid.shape[0]))
+      self._P_int_pix = self.P_compl_pixels(z_int_grids)         # (Nev, Npix, Nz_int)
 
   # -----------------------
   # P_compl, p_bkg, and fR
@@ -914,6 +946,15 @@ class mth_completeness(object):
 
     return jax.vmap(process_event)(self.gw_mth, z_grids)
 
+  def P_compl_pixels(self, z_grids):
+    """Per-pixel completeness on the analysis z grids: shape (Nev, Npix, Nz), each pixel with its own m_thr.
+    Padded pixels (NaN m_thr) are set to 0 so that fR and gradients stay finite."""
+    def process_event(event_mth, event_z_grid):
+      pc_pix = self._P_compl_pixels(event_mth, event_z_grid)                       # (Npix, Nz)
+      return jnp.where(jnp.isfinite(event_mth)[:, jnp.newaxis], pc_pix, 0.)
+
+    return jax.vmap(process_event)(self.gw_mth, z_grids)
+
   def p_bkg(self, cosmo_obj, z, distances=None):
     """Homogeneous (uniform comoving-density) background for the out-of-catalog
     term, matching the convention of :class:`dVdz_completeness`."""
@@ -935,8 +976,11 @@ class mth_completeness(object):
     nevents = self.gw_mth.shape[0]
     z_int_grids = jnp.broadcast_to(self.z_int_grid, (nevents, self.z_int_grid.shape[0]))
 
-    P_compl_int = self.P_compl(z_int_grids)                 # (Nev, Nz_int)
     p_bkg_int   = self.p_bkg(cosmo_obj, self.z_int_grid)     # (Nz_int,)
+    if self.per_pixel:
+      P_pix = self._P_int_pix                                 # (Nev, Npix, Nz_int)
+      return trapz(P_pix * p_bkg_int[jnp.newaxis, jnp.newaxis, :], self.z_int_grid, axis=-1)  # (Nev, Npix)
+    P_compl_int = self.P_compl(z_int_grids)                 # (Nev, Nz_int)
 
     fR = trapz(P_compl_int * p_bkg_int[jnp.newaxis, :], self.z_int_grid, axis=-1)  # (Nev,)
     return fR[:, jnp.newaxis]

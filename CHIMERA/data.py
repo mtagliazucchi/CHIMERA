@@ -99,7 +99,7 @@ def load_galaxy_catalog(file_path,
 
   Returns:
     Dictionary with 'ra' (right ascension), 'dec' (declination), 'z' (redshift),
-    and 'z_err' (per-galaxy redshift uncertainty) if the file provides it --
+    'K_mag' (apparent magnitude) and 'z_err' (per-galaxy redshift uncertainty) if the file provides them --
     e.g. GLADE+ catalogs built by `preprocessing/build_glade_catalog.py` ship
     their own per-galaxy `z_err` (GLADE+ col 32); older/simulated catalogs
     without one simply omit the key, and
@@ -124,6 +124,10 @@ def load_galaxy_catalog(file_path,
   }
   if 'z_err' in data:
     result['z_err'] = data['z_err']
+  # Apparent magnitude (K-band for GLADE+ Ks catalogs), if the file has it: used by
+  # `CHIMERA.catalog.catalog.host_weights` to build luminosity-weighted host probabilities.
+  if 'K_mag' in data:
+    result['K_mag'] = data['K_mag']
 
   # Convert units if requested
   if units == 'rad':
